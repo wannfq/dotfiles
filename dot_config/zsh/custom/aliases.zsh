@@ -48,7 +48,7 @@ alias lg=lazygit
 alias ld=lazydocker
 
 # OpenCode alias
-alias oc="opencode --port"
+alias oc="opencode"
 
 # cht.sh alias
 alias cht=cht.sh
