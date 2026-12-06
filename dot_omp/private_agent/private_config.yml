@@ -8,8 +8,8 @@ display:
   showTokenUsage: true
 modelRoles:
   smol: openai-codex/gpt-6-luna:high
-  default: openai-codex/gpt-6-luna:xhigh
-  slow: openai-codex/gpt-6-luna:max
+  default: openai-codex/gpt-6.1-terra:high
+  slow: openai-codex/gpt-6.2-sol:high
   task: openai-codex/gpt-6-luna:xhigh
   plan: openai-codex/gpt-6.2-sol:high
   commit: openai-codex/gpt-6-luna:low
@@ -17,10 +17,11 @@ modelRoles:
   designer: openai-codex/gpt-6.2-sol:high
   advisor: openai-codex/gpt-6-luna:high
   tiny: openai-codex/gpt-6-luna:medium
+  web: openai-codex/gpt-6-luna
 symbolPreset: nerd
 defaultThinkingLevel: auto
 memory:
-  backend: local
+  backend: mnemopi
 task:
   maxConcurrency: 16
   agentModelOverrides: {}
@@ -30,32 +31,7 @@ task:
   agentAdvisor:
     task: "on"
 hideThinkingBlock: false
-providers:
-  webSearchOrder:
-    - codex
-    - exa
-    - searxng
-    - perplexity
-    - gemini
-    - anthropic
-    - xai
-    - zai
-    - tinyfish
-    - jina
-    - kagi
-    - tavily
-    - firecrawl
-    - brave
-    - kimi
-    - parallel
-    - synthetic
-    - startpage
-    - duckduckgo
-    - ecosia
-    - google
-    - mojeek
-    - public
-setupVersion: 2
+setupVersion: 3
 theme:
   dark: dark-catppuccin
   light: light-catppuccin
@@ -70,15 +46,38 @@ personality: default
 retry:
   modelFallback: true
   maxRetries: 5
-inspect_image:
-  mode: "on"
+  fallbackChains:
+    web:
+      - web/exa
+      - web/searxng
+      - web/perplexity
+      - google/gemini-2.5-flash
+      - anthropic/claude-haiku-4-5
+      - xai/grok-4.5
+      - web/zai
+      - web/tinyfish
+      - web/jina
+      - web/kagi
+      - web/tavily
+      - web/firecrawl
+      - web/brave
+      - web/kimi
+      - web/parallel
+      - web/synthetic
+      - web/startpage
+      - web/duckduckgo
+      - web/ecosia
+      - web/google
+      - web/mojeek
+      - web/public
+      - web/hosted
 github:
   enabled: true
 vault:
   enabled: false
 readLineNumbers: true
 secrets:
-  enabled: true
+  enabled: on
 browser:
   headless: false
 advisor:
@@ -97,3 +96,9 @@ composer:
   shape: rule
 web_search:
   enabled: true
+update:
+  auto: true
+mnemopi:
+  llmMode: smol
+  recallRelevance: auto
+  enhancedRecall: false
