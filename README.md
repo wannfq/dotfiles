@@ -6,10 +6,12 @@ Personal dotfiles managed with [chezmoi](https://www.chezmoi.io/).
 
 - macOS (Apple Silicon & Intel)
 - Arch Linux
+- Fedora Linux (DNF-based; KDE Plasma supported; Atomic/Kinoite not supported)
+
 
 ## Required Dependencies
 
-Only `curl` and `git` are required to bootstrap. The install script handles everything else.
+The Quickstart only requires `curl` and `git`; its installer handles the rest.
 
 **macOS**: Xcode Command Line Tools (for git)
 
@@ -23,6 +25,12 @@ xcode-select --install
 sudo pacman -S git curl
 ```
 
+**Fedora Linux (KDE Plasma)**: For a DNF-based manual setup, install the bootstrap tools before running `chezmoi init --apply`:
+
+```sh
+sudo dnf install curl git chezmoi
+```
+
 ## Quickstart
 
 ```sh
@@ -31,9 +39,11 @@ sh -c "$(curl -fsLS get.chezmoi.io)" -- init --apply wannfq
 
 The install script will automatically:
 
-- Install the appropriate package manager (Homebrew on macOS, yay on Arch)
-- Install 30+ CLI tools, dev tools, fonts
+- Install mapped packages through the platform package manager (Homebrew on macOS, yay on Arch, DNF on Fedora)
+- Install 30+ CLI tools, dev tools, and fonts
 - Configure plugin managers (zimfw, TPM, yazi plugins)
+
+On Fedora, Yazi, lazydocker, Krew, and Nerd Fonts are downloaded from upstream rather than DNF. Ghostty and curlie are skipped because they have no Fedora package mappings. Moby is installed as the Docker runtime, but its service is not enabled automatically.
 
 ## Repository Structure
 
@@ -57,7 +67,7 @@ The install script will automatically:
 | git     | Version control                                |
 | curl    | HTTP client                                    |
 | chezmoi | Dotfile manager used to apply this repository  |
-| man-db  | Manual pages (Arch only — macOS ships its own) |
+| man-db  | Manual pages (Linux only — macOS ships its own) |
 
 ### CLI Tools
 
@@ -81,7 +91,7 @@ The install script will automatically:
 | yq              | YAML processor                         |
 | fd              | Modern `find` replacement              |
 | fx              | Terminal JSON viewer                   |
-| curlie          | Modern curl wrapper                    |
+| curlie          | Modern curl wrapper (not installed on Fedora) |
 | git-delta       | Better git diff                        |
 | btop            | Resource monitor                       |
 | tealdeer        | Fast tldr client                       |
@@ -91,7 +101,7 @@ The install script will automatically:
 | Tool    | Description                                        |
 | ------- | -------------------------------------------------- |
 | kitty   | GPU-based terminal (primary — OS-templated config) |
-| ghostty | GPU-accelerated terminal (secondary — flat config) |
+| ghostty | GPU-accelerated terminal (secondary — not installed on Fedora) |
 
 ### Dev Tools
 
@@ -100,7 +110,7 @@ The install script will automatically:
 | k9s      | Kubernetes TUI                             |
 | kubectl  | Kubernetes CLI                             |
 | krew     | kubectl plugin manager                     |
-| docker   | Container runtime                          |
+| docker   | Container runtime (Moby on Fedora; service not enabled automatically) |
 | gh       | GitHub CLI                                 |
 | mise     | Runtime version manager                    |
 | opencode | AI coding agent for terminal               |

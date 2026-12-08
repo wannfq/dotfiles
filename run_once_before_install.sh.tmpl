@@ -39,6 +39,28 @@ command_exists() {
     command -v "$1" &> /dev/null
 }
 
+ensure_fedora_repoquery() {
+    if dnf repoquery --help &> /dev/null; then
+        return 0
+    fi
+
+    info "Installing dnf-plugins-core for Fedora package availability checks..."
+    if ! sudo dnf install -y dnf-plugins-core; then
+        error "Could not install dnf-plugins-core required to check Fedora package availability"
+        return 1
+    fi
+    if ! dnf repoquery --help &> /dev/null; then
+        error "dnf repoquery is unavailable; cannot check Fedora package availability"
+        return 1
+    fi
+}
+
+# Keep user-local installs available to later checks and setup steps.
+case ":$PATH:" in
+    *":$HOME/.local/bin:"*) ;;
+    *) export PATH="$HOME/.local/bin:$PATH" ;;
+esac
+
 # =============================================================================
 # OS Detection
 # =============================================================================
@@ -48,6 +70,8 @@ OS="macos"
 {{- else if eq .chezmoi.os "linux" -}}
 {{-   if eq .chezmoi.osRelease.id "arch" }}
 OS="arch"
+{{-   else if eq .chezmoi.osRelease.id "fedora" }}
+OS="fedora"
 {{-   else }}
 OS="linux-other"
 {{-   end }}
@@ -58,7 +82,7 @@ OS="unknown"
 info "Detected OS: $OS"
 
 if [ "$OS" = "unknown" ] || [ "$OS" = "linux-other" ]; then
-    error "Unsupported OS. This script supports macOS and Arch Linux only."
+    error "Unsupported OS. This script supports macOS, Arch Linux, and Fedora Linux."
     exit 1
 fi
 
@@ -86,10 +110,10 @@ if ! command_exists yay; then
         error "pacman not found. Are you sure this is Arch Linux?"
         exit 1
     fi
-    
+
     info "Installing yay (AUR helper)..."
     sudo pacman -S --needed --noconfirm git base-devel
-    
+
     TEMP_DIR=$(mktemp -d)
     git clone https://aur.archlinux.org/yay.git "$TEMP_DIR/yay"
     cd "$TEMP_DIR/yay"
@@ -100,23 +124,31 @@ if ! command_exists yay; then
 else
     info "yay already installed"
 fi
+{{-   else if eq .chezmoi.osRelease.id "fedora" }}
+# Fedora: use the system DNF repositories only; do not enable third-party repos.
+if ! command_exists dnf; then
+    error "dnf not found. Are you sure this is Fedora Linux?"
+    exit 1
+fi
+info "Using Fedora's configured DNF repositories"
 {{-   end }}
 {{- end }}
 
 # =============================================================================
 # Unified install function
-# Usage: install <command> <pkg_macos> <pkg_arch> [type]
-# - command: The command to check if already installed
-# - pkg_macos: Package name for Homebrew (macOS)
-# - pkg_arch: Package name for yay/pacman (Arch Linux)
-# - type: "pkg" (default) or "cask" (macOS only, ignored on Arch)
+# Usage: install <command> <pkg_macos> <pkg_arch> <pkg_fedora> [type] [required] [fedora_extra]
+# - type: "pkg" (default) or "cask" (macOS only, ignored on Linux)
+# - required: required Fedora packages abort on missing; optional missing packages warn/skip
 # =============================================================================
 
 install() {
     local cmd="$1"
     local pkg_macos="$2"
     local pkg_arch="$3"
-    local type="${4:-pkg}"
+    local pkg_fedora="$4"
+    local type="${5:-pkg}"
+    local required="${6:-optional}"
+    local pkg_fedora_extra="${7:-}"
 
     # Check if command already exists
     if [ -n "$cmd" ] && command_exists "$cmd"; then
@@ -126,7 +158,7 @@ install() {
 
     {{ if eq .chezmoi.os "darwin" -}}
     local pkg="$pkg_macos"
-    
+
     if [ "$type" = "cask" ]; then
         if brew list --cask "$pkg" &> /dev/null; then
             info "$pkg already installed"
@@ -147,7 +179,7 @@ install() {
     {{- else if eq .chezmoi.os "linux" }}
     {{-   if eq .chezmoi.osRelease.id "arch" }}
     local pkg="$pkg_arch"
-    
+
     if yay -Q "$pkg" &> /dev/null; then
         info "$pkg already installed"
     else
@@ -155,8 +187,167 @@ install() {
         yay -S --noconfirm "$pkg"
         success "$pkg installed"
     fi
+    {{-   else if eq .chezmoi.osRelease.id "fedora" }}
+    local pkg="$pkg_fedora"
+    local label="${cmd:-$pkg_macos}"
+
+    if [ -z "$pkg" ]; then
+        if [ "$required" = "required" ]; then
+            error "No Fedora package is configured for required tool $label"
+            return 1
+        fi
+        warn "No Fedora package is configured for optional tool $label; skipping"
+        return 0
+    fi
+
+    local -a packages=("$pkg")
+    if [ -n "$pkg_fedora_extra" ]; then
+        packages+=("$pkg_fedora_extra")
+    fi
+    local package_label="${packages[*]}"
+
+    if ! ensure_fedora_repoquery; then
+        return 1
+    fi
+
+    local candidate
+    local available_packages
+    for candidate in "${packages[@]}"; do
+        if rpm -q "$candidate" &> /dev/null; then
+            continue
+        fi
+        if ! available_packages=$(dnf repoquery --available --qf '%{name}' "$candidate"); then
+            error "Could not query Fedora repositories for package $candidate"
+            return 1
+        fi
+        if [ -z "$available_packages" ]; then
+            if [ "$required" = "required" ]; then
+                error "Required Fedora package $candidate is unavailable in configured repositories"
+                return 1
+            fi
+            warn "Optional Fedora package $candidate is unavailable in configured repositories; skipping $label"
+            return 0
+        fi
+    done
+
+    info "Installing $package_label from Fedora's configured repositories..."
+    if sudo dnf install -y "${packages[@]}"; then
+        success "$package_label installed"
+    else
+        error "DNF failed to install Fedora package(s) $package_label"
+        return 1
+    fi
     {{-   end }}
     {{- end }}
+}
+
+# Fedora packages are preferred; these official upstream installers are used
+# only when Fedora does not provide the tool or its package could not install.
+install_yazi_release() {
+    if command_exists yazi; then
+        return 0
+    fi
+
+    local arch
+    case "$(uname -m)" in
+        x86_64) arch="x86_64" ;;
+        aarch64) arch="aarch64" ;;
+        *)
+            warn "No official Yazi Linux release is configured for $(uname -m); skipping"
+            return 0
+            ;;
+    esac
+
+    # Install the release archive dependency through the same checked DNF path.
+    install unzip unzip unzip unzip pkg required
+
+    local temp_dir
+    temp_dir=$(mktemp -d)
+    if curl -fsSL "https://github.com/sxyazi/yazi/releases/latest/download/yazi-${arch}-unknown-linux-gnu.zip" -o "$temp_dir/yazi.zip" \
+        && unzip -q "$temp_dir/yazi.zip" -d "$temp_dir" \
+        && mkdir -p "$HOME/.local/bin" \
+        && command install -m 755 "$temp_dir/yazi-${arch}-unknown-linux-gnu/yazi" "$HOME/.local/bin/yazi" \
+        && command install -m 755 "$temp_dir/yazi-${arch}-unknown-linux-gnu/ya" "$HOME/.local/bin/ya"; then
+        success "Yazi installed from its official Linux release"
+    else
+        warn "Could not install Yazi from its official Linux release; skipping"
+    fi
+    rm -rf "$temp_dir"
+}
+
+install_lazydocker_release() {
+    if command_exists lazydocker; then
+        return 0
+    fi
+
+    local temp_dir
+    temp_dir=$(mktemp -d)
+    if curl -fsSL "https://raw.githubusercontent.com/jesseduffield/lazydocker/master/scripts/install_update_linux.sh" -o "$temp_dir/install.sh" \
+        && DIR="$HOME/.local/bin" bash "$temp_dir/install.sh"; then
+        success "lazydocker installed from its official installer"
+    else
+        warn "Could not install lazydocker from its official installer; skipping"
+    fi
+    rm -rf "$temp_dir"
+}
+
+install_krew_release() {
+    if command_exists kubectl-krew; then
+        return 0
+    fi
+    if ! command_exists kubectl; then
+        warn "kubectl is unavailable; skipping the official Krew installer"
+        return 0
+    fi
+
+    local arch
+    case "$(uname -m)" in
+        x86_64) arch="amd64" ;;
+        aarch64) arch="arm64" ;;
+        *)
+            warn "No official Krew Linux release is configured for $(uname -m); skipping"
+            return 0
+            ;;
+    esac
+
+    local temp_dir
+    temp_dir=$(mktemp -d)
+    local krew="krew-linux_${arch}"
+    if curl -fsSL "https://github.com/kubernetes-sigs/krew/releases/latest/download/${krew}.tar.gz" -o "$temp_dir/krew.tar.gz" \
+        && tar -xzf "$temp_dir/krew.tar.gz" -C "$temp_dir" \
+        && "$temp_dir/$krew" install krew; then
+        success "Krew installed from its official release"
+        case ":$PATH:" in
+            *":$HOME/.krew/bin:"*) ;;
+            *) export PATH="$HOME/.krew/bin:$PATH" ;;
+        esac
+    else
+        warn "Could not install Krew from its official release; skipping"
+    fi
+    rm -rf "$temp_dir"
+}
+
+install_nerd_font_release() {
+    local family="$1"
+    local font_dir="$HOME/.local/share/fonts/NerdFonts/$family"
+    if compgen -G "$font_dir/*.ttf" > /dev/null || compgen -G "$font_dir/*.otf" > /dev/null; then
+        info "$family Nerd Font already installed"
+        return 0
+    fi
+
+    local temp_dir
+    temp_dir=$(mktemp -d)
+    if mkdir -p "$font_dir" \
+        && curl -fsSL "https://github.com/ryanoasis/nerd-fonts/releases/latest/download/${family}.tar.xz" -o "$temp_dir/${family}.tar.xz" \
+        && tar -xJf "$temp_dir/${family}.tar.xz" -C "$font_dir"; then
+        if command_exists fc-cache && ! fc-cache -f "$font_dir"; then
+            warn "Nerd Font files were installed, but fc-cache could not refresh the cache"
+        fi
+        success "$family Nerd Font installed from the official release"
+    else
+        warn "Could not install $family Nerd Font from its official release; skipping"
+    fi
+    rm -rf "$temp_dir"
 }
 
 # =============================================================================
@@ -165,12 +356,14 @@ install() {
 
 info "Checking core utilities..."
 
-install git git git
-install curl curl curl
-install chezmoi chezmoi chezmoi
+install git git git git pkg required
+install curl curl curl curl pkg required
+install chezmoi chezmoi chezmoi chezmoi pkg required
 {{ if eq .chezmoi.os "linux" -}}
 {{-   if eq .chezmoi.osRelease.id "arch" }}
 install man man-db man-db
+{{-   else if eq .chezmoi.osRelease.id "fedora" }}
+install man man-db man-db man-db pkg required
 {{-   end }}
 {{- end }}
 
@@ -180,31 +373,45 @@ install man man-db man-db
 
 info "Installing CLI tools..."
 
-#        command     macOS pkg       Arch pkg
-install  nvim        neovim          neovim
-install  tree-sitter tree-sitter-cli tree-sitter-cli
-install  tmux        tmux            tmux
-install  zsh         zsh             zsh
+#        command     macOS pkg       Arch pkg       Fedora pkg
+install  nvim        neovim          neovim         neovim
+install  tree-sitter tree-sitter-cli tree-sitter-cli tree-sitter-cli
+install  tmux        tmux            tmux           tmux
+install  zsh         zsh             zsh            zsh
+{{ if eq .chezmoi.os "linux" -}}
+{{-   if eq .chezmoi.osRelease.id "fedora" }}
+# Yazi uses `file` for file-type detection.
+install file file file file pkg required
+{{-   end }}
+{{- end }}
+
 install  yazi        yazi            yazi
-install  fastfetch   fastfetch       fastfetch
-install  eza         eza             eza
-install  bat         bat             bat
-install  fzf         fzf             fzf
-install  zoxide      zoxide          zoxide
-install  lazygit     lazygit         lazygit
+install  fastfetch   fastfetch       fastfetch      fastfetch
+install  eza         eza             eza            eza
+install  bat         bat             bat            bat
+install  fzf         fzf             fzf            fzf
+install  zoxide      zoxide          zoxide         zoxide
+install  lazygit     lazygit         lazygit        lazygit
 install  lazydocker  lazydocker      lazydocker
-install  rg          ripgrep         ripgrep
-install  jq          jq              jq
-install  just        just            just
-install  yq          yq              yq
-install  fd          fd              fd
-install  fx          fx              fx
+install  rg          ripgrep         ripgrep        ripgrep
+install  jq          jq              jq             jq
+install  just        just            just           just
+install  yq          yq              yq             yq
+install  fd          fd              fd             fd-find
+install  fx          fx              fx             fx
 install  curlie      curlie          curlie
-install  delta       git-delta       git-delta
-install  btop        btop            btop
-install  duf         duf             duf
-install  tldr        tlrc            tlrc-bin
-install  rlwrap      rlwrap          rlwrap
+install  delta       git-delta       git-delta      git-delta
+install  btop        btop            btop           btop
+install  duf         duf             duf            duf
+install  tldr        tlrc            tlrc-bin       tealdeer
+install  rlwrap      rlwrap          rlwrap         rlwrap
+
+{{ if eq .chezmoi.os "linux" -}}
+{{-   if eq .chezmoi.osRelease.id "fedora" }}
+install_yazi_release
+install_lazydocker_release
+{{-   end }}
+{{- end }}
 
 # =============================================================================
 # Terminal Emulators
@@ -212,9 +419,9 @@ install  rlwrap      rlwrap          rlwrap
 
 info "Installing terminal emulators..."
 
-#        command     macOS pkg       Arch pkg        type
-install  ghostty     ghostty         ghostty         cask
-install  kitty       kitty           kitty           cask
+#        command     macOS pkg       Arch pkg       Fedora pkg     type
+install  ghostty     ghostty         ghostty        ""             cask
+install  kitty       kitty           kitty          kitty          cask
 
 # =============================================================================
 # Dev Tools
@@ -222,24 +429,42 @@ install  kitty       kitty           kitty           cask
 
 info "Installing dev tools..."
 
-#        command       macOS pkg     Arch pkg
-install  k9s           k9s           k9s
-install  kubectl       kubectl       kubectl
+#        command       macOS pkg     Arch pkg       Fedora pkg
+install  k9s           k9s           k9s            k9s
+install  kubectl       kubectl       kubectl        kubernetes-client
 install  kubectl-krew  krew          krew
-install  docker        docker        docker          cask
-install  gh            gh            github-cli
+install  docker        docker        docker         moby-engine    cask optional docker-cli
+install  gh            gh            github-cli     gh
+
+{{ if eq .chezmoi.os "linux" -}}
+{{-   if eq .chezmoi.osRelease.id "fedora" }}
+install_krew_release
+{{-   end }}
+{{- end }}
 
 # =============================================================================
 # Fonts (Nerd Fonts)
 # Fonts don't have commands to check, so we pass empty string
-# =============================================================================
-
 info "Installing Nerd Fonts..."
 
-#        command  macOS pkg                       Arch pkg                type
-install  ""       font-meslo-lg-nerd-font         ttf-meslo-nerd          cask
-install  ""       font-monaspice-nerd-font        otf-monaspace-nerd      cask
-install  ""       font-jetbrains-mono-nerd-font   ttf-jetbrains-mono-nerd cask
+{{ if eq .chezmoi.os "linux" -}}
+{{-   if eq .chezmoi.osRelease.id "fedora" }}
+# Install fonts from the official Nerd Fonts releases into the user's font directory.
+install_nerd_font_release Meslo
+install_nerd_font_release Monaspace
+install_nerd_font_release JetBrainsMono
+{{-   else }}
+#        command  macOS pkg                       Arch pkg                 type
+install  ""       font-meslo-lg-nerd-font         ttf-meslo-nerd          "" cask
+install  ""       font-monaspice-nerd-font        otf-monaspace-nerd      "" cask
+install  ""       font-jetbrains-mono-nerd-font   ttf-jetbrains-mono-nerd "" cask
+{{-   end }}
+{{- else }}
+#        command  macOS pkg                       Arch pkg                 type
+install  ""       font-meslo-lg-nerd-font         ttf-meslo-nerd          "" cask
+install  ""       font-monaspice-nerd-font        otf-monaspace-nerd      "" cask
+install  ""       font-jetbrains-mono-nerd-font   ttf-jetbrains-mono-nerd "" cask
+{{- end }}
 
 # =============================================================================
 # cht.sh (cheat.sh client)

@@ -56,15 +56,26 @@ alias cht=cht.sh
 # Startup profiler
 alias prof="time ZSH_DEBUGRC=1 zsh -i -c exit"
 
-# pacman search
-alias pacmans="pacman -Slq | fzf --multi --preview 'pacman -Si {1}' | xargs -ro sudo pacman -S"
-# pacman remove
-alias pacmanr="pacman -Qq | fzf --multi --preview 'pacman -Qi {1}' | xargs -ro sudo pacman -Rns"
+if command -v pacman >/dev/null 2>&1; then
+    # pacman search
+    alias pacmans="pacman -Slq | fzf --multi --preview 'pacman -Si {1}' | xargs -ro sudo pacman -S"
+    # pacman remove
+    alias pacmanr="pacman -Qq | fzf --multi --preview 'pacman -Qi {1}' | xargs -ro sudo pacman -Rns"
+fi
 
-# yay search
-alias yays="yay -Slq | fzf --multi --preview 'yay -Si {1}' | xargs -ro yay -S"
-# yay remove
-alias yayr="yay -Qq | fzf --multi --preview 'yay -Qi {1}' | xargs -ro yay -Rns"
+if command -v yay >/dev/null 2>&1; then
+    # yay search
+    alias yays="yay -Slq | fzf --multi --preview 'yay -Si {1}' | xargs -ro yay -S"
+    # yay remove
+    alias yayr="yay -Qq | fzf --multi --preview 'yay -Qi {1}' | xargs -ro yay -Rns"
+fi
+
+if command -v dnf >/dev/null 2>&1; then
+    # Fedora package search and install
+    alias dnfs="dnf list --available | awk '\$1 ~ /\.[[:alnum:]_]+$/ {print \$1}' | sort -u | fzf --multi --preview 'dnf info {1}' | xargs -ro sudo dnf install"
+    # Fedora package remove
+    alias dnfr="dnf list --installed | awk '\$1 ~ /\.[[:alnum:]_]+$/ {print \$1}' | sort -u | fzf --multi --preview 'dnf info {1}' | xargs -ro sudo dnf remove"
+fi
 
 # peon-ping quick controls
 alias peon="bash $HOME/.claude/hooks/peon-ping/peon.sh"
